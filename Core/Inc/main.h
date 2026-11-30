@@ -57,6 +57,7 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
+#define UART2 20
 #define LED_Pin GPIO_PIN_13
 #define LED_GPIO_Port GPIOC
 #define UARTRF_TX_Pin GPIO_PIN_2

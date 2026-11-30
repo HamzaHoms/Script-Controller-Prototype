@@ -27,6 +27,10 @@
 #include "queue.h"
 #include "usb_cdc_wrapper.h"
 #include "uart_wrapper_stream.h"
+#include "lua.h"
+#include "lauxlib.h"
+#include "lualib.h"
+#include "lua_port.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -59,7 +63,6 @@ DMA_HandleTypeDef hdma_usart2_rx;
 wUSBD usb;
 extern USBD_HandleTypeDef hUsbDeviceFS;
 TaskHandle_t ProcessTask;
-TaskHandle_t cUARTTXTask;
 wUART wuart2;
 uint8_t n = 0;
 /* USER CODE END PV */
@@ -74,39 +77,73 @@ static void MX_USART2_UART_Init(void);
 static void MX_I2C2_Init(void);
 /* USER CODE BEGIN PFP */
 
+int Delay(lua_State* state)
+{
+  int32_t delay = luaL_checkinteger(state, 1);
+
+  luaL_argcheck(state, delay >= 0, 1, "delay cannot be negative");
+  vTaskDelay(pdMS_TO_TICKS((uint32_t)delay));
+
+  return 0;
+}
+
+int SetLEDPin(lua_State* state)
+{
+  int32_t sts_arg = lua_toboolean(state, 1);
+
+  uint32_t pin_sts = (uint32_t)sts_arg;
+
+  HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin, pin_sts);
+
+  return 0;
+}
+
 void Process(void*)
 {
-  uint8_t data_buf[128];
-  wUART_OpenRXDMA(&wuart2);
-  uint8_t nl = '\n';
+  lua_State* lua_intr = lua_newstate(LUA_FreeRTOS_Allocator, NULL, 67);
+
+  luaL_requiref(lua_intr, "_G",            luaopen_base,   1);
+  lua_pop(lua_intr, 1);
+  luaL_requiref(lua_intr, LUA_TABLIBNAME,  luaopen_table,  1);
+  lua_pop(lua_intr, 1);
+  luaL_requiref(lua_intr, LUA_STRLIBNAME,  luaopen_string, 1);
+  lua_pop(lua_intr, 1);
+  luaL_requiref(lua_intr, LUA_MATHLIBNAME, luaopen_math,   1);
+  lua_pop(lua_intr, 1);
+
+  lua_register(lua_intr, "Delay", Delay);
+  lua_register(lua_intr, "SetLED", SetLEDPin);
+
+  const char* script = "SetLED(false)\n"\
+		       "Delay(300)\n"\
+		       "SetLED(true)\n"\
+		       "Delay(300)\n";
+
+  const char* err = "ERROR! ";
+
+  if(luaL_loadbuffer(lua_intr, script, strlen(script), "test") != LUA_OK)
+    {
+      while(1)
+	{
+	  USB_WriteTX(&usb, (uint8_t*)err, strlen(err));
+	  vTaskDelay(pdMS_TO_TICKS(1000));
+	}
+    }
+
+  int test_script_ref = LUA_NOREF;
+  test_script_ref = luaL_ref(lua_intr, LUA_REGISTRYINDEX);
 
   while(1)
     {
-      vTaskDelay(pdMS_TO_TICKS(50));
+      lua_rawgeti(lua_intr, LUA_REGISTRYINDEX, test_script_ref);
 
-      uint32_t usb_rx_cnt = FIFO_GetCount(&usb._rx_fifo);
-      uint32_t uart_rx_cnt = FIFO_GetCount(&wuart2._rx_fifo);
-
-      if(usb_rx_cnt > 0)
+      if(lua_pcall(lua_intr, 0, 0, 0) != LUA_OK)
 	{
-	  uint32_t pop_size = USB_ReadRXFIFO(&usb, data_buf, 128);
-
-	  wUART_WriteTX(&wuart2, data_buf, pop_size);
-
-	  HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
-	  vTaskDelay(pdMS_TO_TICKS(100));
-	  HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
-	}
-
-      if(uart_rx_cnt > 0)
-	{
-	  uint32_t pop_size = wUART_ReadRXFIFO(&wuart2, data_buf, 128);
-
-	  USB_WriteTX(&usb, data_buf, pop_size);
-
-	  HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
-	  vTaskDelay(pdMS_TO_TICKS(100));
-	  HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
+	  while(1)
+	    {
+	      USB_WriteTX(&usb, (uint8_t*)err, strlen(err));
+	      vTaskDelay(pdMS_TO_TICKS(1000));
+	    }
 	}
     }
 
@@ -114,8 +151,8 @@ void Process(void*)
 
 void ProcessTaskNotify(void)
 {
-  BaseType_t xHigherPriorityTaskWoken = pdFALSE;
-  vTaskNotifyGiveFromISR(ProcessTask, &xHigherPriorityTaskWoken);
+  BaseType_t is_higher = pdFALSE;
+  vTaskNotifyGiveFromISR(ProcessTask, &is_higher);
 }
 /* USER CODE END PFP */
 
@@ -164,7 +201,7 @@ int main(void)
   USB_Init(&usb, &hUsbDeviceFS);
   wUART_Init(&wuart2, &huart2);
 
-  xTaskCreate(Process, "Process USB", 256, NULL, 1, &ProcessTask);
+  xTaskCreate(Process, "Process", 12288, NULL, 1, &ProcessTask);
 
   vTaskStartScheduler();
 
@@ -343,7 +380,7 @@ static void MX_USART2_UART_Init(void)
 
   /* USER CODE END USART2_Init 1 */
   huart2.Instance = USART2;
-  huart2.Init.BaudRate = 115200;
+  huart2.Init.BaudRate = 500000;
   huart2.Init.WordLength = UART_WORDLENGTH_8B;
   huart2.Init.StopBits = UART_STOPBITS_1;
   huart2.Init.Parity = UART_PARITY_NONE;
